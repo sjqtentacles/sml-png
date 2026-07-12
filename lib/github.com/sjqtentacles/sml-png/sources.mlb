@@ -1,0 +1,10 @@
+(* Source files for the sml-png library, in dependency order. Vendors
+   sml-deflate (RFC 1950 zlib inflate/deflate) for IDAT compression, which
+   in turn vendors sml-codec (for CRC-32 over chunk bytes). *)
+
+$(SML_LIB)/basis/basis.mlb
+
+../sml-deflate/sources.mlb
+
+png.sig
+png.sml

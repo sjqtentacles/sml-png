@@ -1,0 +1,5 @@
+package github.com/sjqtentacles/sml-png
+
+require {
+  github.com/sjqtentacles/sml-deflate
+}
