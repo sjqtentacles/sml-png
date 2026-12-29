@@ -238,6 +238,24 @@ struct
       val () = check "surplus image data ignored"
                  (isRed [ihdr, ("IDAT", zlib [0, 255, 0, 0, 9, 9, 9]), iend]
                   andalso isRed [ihdr, ("IDAT", zlib [0, 255, 0, 0, 0]), iend])
+      (* Fixed-Huffman block: a zero byte, then matches of length 258 at
+         distance 1, 8 to every 13 bytes, with no end: 26 KB that inflate to
+         4 MB and then break off. `decode` must stop after 4 bytes. *)
+      val endless =
+        ("IDAT", Byte.stringToBytes
+           ("\120\156\099" ^ String.concat (List.tabulate (2000, fn _ =>
+              "\024\005\163\096\020\140\130\081\048\010\070\193\040"))))
+      val () = check "inflating stops once the image is complete"
+                 (case Png.decode (png [ihdr, endless, iend]) of
+                    SOME { width = 1, height = 1, hasAlpha = false, pixels } =>
+                      pixels = W8V.fromList [0w0, 0w0, 0w0]
+                  | _ => false)
+      val () = check "wrong Adler-32 after exactly the image data rejected"
+                 (rejected
+                    [ihdr, ("IDAT", W8V.tabulate (W8V.length redZ, fn i =>
+                               if i = W8V.length redZ - 1
+                               then Word8.xorb (W8V.sub (redZ, i), 0w1)
+                               else W8V.sub (redZ, i))), iend])
       val () = check "short image data rejected"
                  (rejected [ihdr, ("IDAT", zlib [0, 255, 0]), iend])
       val () = check "dimensions over the size limit rejected"

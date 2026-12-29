@@ -225,11 +225,12 @@ struct
         | NONE => raise Malformed
       val idatBytes = W8V.concat idats
       val () = if W8V.length idatBytes = 0 then raise Malformed else ()
+      (* bytes past the last scanline are ignored, as libpng does; stopping
+         there also keeps a small hostile stream from filling memory *)
       val rawStr =
-        case Zlib.inflateZlib (Byte.bytesToString idatBytes) of
-          SOME s => s
+        case Zlib.inflateZlibMax {max = expected} (Byte.bytesToString idatBytes) of
+          SOME {output, ...} => output
         | NONE => raise Malformed
-      (* bytes past the last scanline are ignored, as libpng does *)
       val () = if String.size rawStr < expected then raise Malformed else ()
       val raw = Byte.stringToBytes rawStr
       val pixels = unfilter (raw, width, height, channels)

@@ -26,10 +26,13 @@
    `IEND` and bytes after `IEND` are ignored.
 
    Images whose filtered data (height * (1 + bytes per row)) is over 2^31 - 1
-   bytes are unsupported in both directions.
+   bytes are unsupported in both directions. `decode` stops
+   inflating once it has the filtered data that the dimensions call for, so
+   its memory use is bounded by the dimensions and the input size. Surplus
+   image data is not checked, and with it present neither is the zlib checksum.
 
    IDAT compression/decompression is delegated to the vendored `sml-deflate`
-   (`Zlib.deflateZlib` / `Zlib.inflateZlib`, RFC 1950); chunk CRC-32 uses
+   (`Zlib.deflateZlib` / `Zlib.inflateZlibMax`, RFC 1950); chunk CRC-32 uses
    `sml-deflate`'s vendored `sml-codec` `Crc32`. Encoding always uses filter
    type 0 (None) for every scanline — simple and correct, if not optimal for
    compression ratio.

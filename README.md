@@ -37,8 +37,8 @@ truncated, or unsupported input returns `NONE` rather than raising.
   `IEND` and `IDAT` chunks after the first consecutive run are ignored.
 - **Size**: the inflated image data must be at least as long as the dimensions
   call for (surplus bytes are ignored), and the dimensions may call for at most
-  2^31 - 1 bytes. The length is checked after inflating,
-  so memory use on hostile input is not bounded by the image dimensions.
+  2^31 - 1 bytes. Inflating stops at the length the dimensions call for;
+  surplus data, and then the zlib checksum, is not checked.
 
 This covers the two most common real-world PNG shapes (opaque and
 alpha-blended truecolor). Broader coverage (16-bit depth, grayscale,
@@ -124,14 +124,14 @@ assets/
   demo.png       committed output of `make example` (byte-identical both compilers)
 test/
   harness.sml    shared assertion harness
-  test.sml       known-good/malformed decode vectors + round-trip suite (90 checks)
+  test.sml       known-good/malformed decode vectors + round-trip suite (92 checks)
   entry.sml / main.sml
 tools/polybuild   Poly/ML build wrapper
 ```
 
 ## Tests
 
-90 deterministic checks: decoding a hand-constructed known-good 1x1 red PNG
+92 deterministic checks: decoding a hand-constructed known-good 1x1 red PNG
 built with CPython's reference `zlib` (independent of this codec's own
 deflate/inflate); rejection of malformed/unsupported input (truncated,
 bad signature, corrupted chunk CRC-32, palette color type, 16-bit depth,
