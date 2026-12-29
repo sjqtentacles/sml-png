@@ -110,14 +110,15 @@ struct
 
   (* Structure of the chunk list (PNG 5.3-5.6): IHDR first and only there,
      types made of ASCII letters, no critical chunk (uppercase first letter)
-     that is not known, IDAT chunks consecutive, IEND empty. Returns the
-     IHDR data and the IDAT data in order. `readChunks` stops at IEND. *)
+     that is not known. Returns the IHDR data and the data of the first run
+     of consecutive IDAT chunks. As in libpng, IDAT chunks after that run and
+     data in IEND are ignored: image data split by another chunk is then
+     incomplete and fails to inflate. `readChunks` stops at IEND. *)
   fun splitChunks (("IHDR", ihdr) :: rest) =
         let
           fun isLetter c = Char.isAscii c andalso Char.isAlpha c
-          fun check (typ, data) =
+          fun check (typ, _) =
             if not (List.all isLetter (String.explode typ)) then raise Malformed
-            else if typ = "IEND" andalso W8V.length data > 0 then raise Malformed
             else if Char.isUpper (String.sub (typ, 0))
                     andalso typ <> "PLTE" andalso typ <> "IDAT"
                     andalso typ <> "IEND" then raise Malformed
@@ -125,13 +126,12 @@ struct
           fun isIdat (typ, _) = typ = "IDAT"
           fun skip [] = []
             | skip (c :: cs) = if isIdat c then c :: cs else skip cs
-          fun take (acc, []) = (List.rev acc, [])
+          fun take (acc, []) = List.rev acc
             | take (acc, c :: cs) =
-                if isIdat c then take (#2 c :: acc, cs) else (List.rev acc, c :: cs)
+                if isIdat c then take (#2 c :: acc, cs) else List.rev acc
           val () = List.app check rest
-          val (idats, after) = take ([], skip rest)
         in
-          if List.exists isIdat after then raise Malformed else (ihdr, idats)
+          (ihdr, take ([], skip rest))
         end
     | splitChunks _ = raise Malformed
 
@@ -172,8 +172,8 @@ struct
 
   (* ---------------- scanline un-filtering (decode) ---------------- *)
 
-  (* `raw` is the inflated IDAT stream: height * (1 + stride) bytes, each
-     scanline prefixed with its filter-type byte. Returns the reconstructed
+  (* `raw` is the inflated IDAT stream: at least height * (1 + stride) bytes,
+     each scanline prefixed with its filter-type byte. Returns the reconstructed
      pixel bytes, height * stride, filters undone in place per PNG 9. *)
   fun unfilter (raw : W8V.vector, width, height, bpp) =
     let
@@ -229,7 +229,8 @@ struct
         case Zlib.inflateZlib (Byte.bytesToString idatBytes) of
           SOME s => s
         | NONE => raise Malformed
-      val () = if String.size rawStr <> expected then raise Malformed else ()
+      (* bytes past the last scanline are ignored, as libpng does *)
+      val () = if String.size rawStr < expected then raise Malformed else ()
       val raw = Byte.stringToBytes rawStr
       val pixels = unfilter (raw, width, height, channels)
     in

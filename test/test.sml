@@ -226,15 +226,18 @@ struct
                  (rejected [("tEXt", none), ihdr, idat, iend])
       val () = check "14-byte IHDR rejected"
                  (rejected [("IHDR", W8V.concat [#2 ihdr, W8V.fromList [0w0]]), idat, iend])
-      val () = check "IEND with data rejected"
-                 (rejected [ihdr, idat, ("IEND", W8V.fromList [0w0])])
+      val () = check "data in IEND ignored"
+                 (isRed [ihdr, idat, ("IEND", W8V.fromList [0w0])])
+      val () = check "IDAT chunks after the image data ignored"
+                 (isRed [ihdr, idat, ("tEXt", none), ("IDAT", none), iend]
+                  andalso isRed [ihdr, idat, ("tEXt", none), idat, iend])
       val () = check "chunk type with a non-letter rejected"
                  (rejected [ihdr, ("a1cd", none), idat, iend])
 
       val () = section "decode: image data size"
-      val () = check "surplus image data rejected"
-                 (rejected [ihdr, ("IDAT", zlib [0, 255, 0, 0, 9, 9, 9]), iend]
-                  andalso rejected [ihdr, ("IDAT", zlib [0, 255, 0, 0, 0]), iend])
+      val () = check "surplus image data ignored"
+                 (isRed [ihdr, ("IDAT", zlib [0, 255, 0, 0, 9, 9, 9]), iend]
+                  andalso isRed [ihdr, ("IDAT", zlib [0, 255, 0, 0, 0]), iend])
       val () = check "short image data rejected"
                  (rejected [ihdr, ("IDAT", zlib [0, 255, 0]), iend])
       val () = check "dimensions over the size limit rejected"

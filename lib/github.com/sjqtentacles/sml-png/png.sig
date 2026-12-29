@@ -20,8 +20,10 @@
    (grayscale, palette), and Adam7 interlacing are unsupported and decode to
    `NONE`. `decode` is total: any malformed, truncated, or unsupported input
    yields `NONE` rather than raising. Malformed includes an unknown critical
-   chunk, `IDAT` chunks that are not consecutive, and image data that is
-   longer than the dimensions call for. Bytes after `IEND` are ignored.
+   chunk, image data split by a chunk other than `IDAT`, and image data that
+   is shorter than the dimensions call for. As in libpng, image data past the
+   last scanline, `IDAT` chunks after the first consecutive run, data in
+   `IEND` and bytes after `IEND` are ignored.
 
    Images whose filtered data (height * (1 + bytes per row)) is over 2^31 - 1
    bytes are unsupported in both directions.

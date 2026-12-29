@@ -32,10 +32,12 @@ truncated, or unsupported input returns `NONE` rather than raising.
   (None/Sub/Up/Average/Paeth); encode always emits filter type 0 (None) for
   every scanline — simple and correct, if not optimal for compression ratio.
 - Ancillary chunks (`gAMA`, `tEXt`, …) and `PLTE` are skipped on decode
-  rather than interpreted. Unknown critical chunks, non-consecutive `IDAT`
-  chunks and misplaced or malformed `IHDR`/`IEND` chunks yield `NONE`.
-- **Size**: the inflated image data must be exactly as long as the dimensions
-  call for, and at most 2^31 - 1 bytes. The length is checked after inflating,
+  rather than interpreted. Unknown critical chunks, image data split by another
+  chunk and a misplaced or malformed `IHDR` yield `NONE`. As in libpng, data in
+  `IEND` and `IDAT` chunks after the first consecutive run are ignored.
+- **Size**: the inflated image data must be at least as long as the dimensions
+  call for (surplus bytes are ignored), and the dimensions may call for at most
+  2^31 - 1 bytes. The length is checked after inflating,
   so memory use on hostile input is not bounded by the image dimensions.
 
 This covers the two most common real-world PNG shapes (opaque and
@@ -122,14 +124,14 @@ assets/
   demo.png       committed output of `make example` (byte-identical both compilers)
 test/
   harness.sml    shared assertion harness
-  test.sml       known-good/malformed decode vectors + round-trip suite (89 checks)
+  test.sml       known-good/malformed decode vectors + round-trip suite (90 checks)
   entry.sml / main.sml
 tools/polybuild   Poly/ML build wrapper
 ```
 
 ## Tests
 
-89 deterministic checks: decoding a hand-constructed known-good 1x1 red PNG
+90 deterministic checks: decoding a hand-constructed known-good 1x1 red PNG
 built with CPython's reference `zlib` (independent of this codec's own
 deflate/inflate); rejection of malformed/unsupported input (truncated,
 bad signature, corrupted chunk CRC-32, palette color type, 16-bit depth,
