@@ -178,21 +178,24 @@ struct
       val cap = ref (clamp 1024)
       val buf = ref (CharArray.array (!cap, #"\000"))
       val len = ref 0
-      fun ensure extra =
-        if !len + extra <= !cap then ()
-        else if clamp (!len + extra) < !len + extra then raise Full
+      (* Make room for one more byte. The capacity doubles up to the largest
+         array; past that the update in putByte raises Subscript. *)
+      fun ensureRoom () =
+        if !len < !cap then ()
+        else if (case limit of NONE => false | SOME m => !cap >= m)
+        then raise Full
         else
           let
-            val newCap = ref (!cap)
-            val () = while !len + extra > !newCap do newCap := !newCap * 2
-            val newCap = clamp (!newCap)
+            val newCap = clamp (if !cap > CharArray.maxLen div 2
+                                then CharArray.maxLen else !cap * 2)
             val nb = CharArray.array (newCap, #"\000")
           in
             CharArray.copy { src = !buf, dst = nb, di = 0 };
             buf := nb; cap := newCap
           end
       fun putByte b =
-        (ensure 1; CharArray.update (!buf, !len, Char.chr b); len := !len + 1)
+        (ensureRoom (); CharArray.update (!buf, !len, Char.chr b);
+         len := !len + 1)
       fun byteAt i = Char.ord (CharArray.sub (!buf, i))
 
       fun inflateBlock (litDec, distDec) =
