@@ -72,6 +72,25 @@ struct
           )
     end
 
+  (* Build PNG streams chunk by chunk, with valid CRCs. *)
+  fun be32 (w : Word32.word) =
+    W8V.tabulate (4, fn i =>
+      Word8.fromInt (Word32.toInt
+        (Word32.andb (Word32.>> (w, Word.fromInt (24 - 8 * i)), 0wxFF))))
+  fun chunk (typ, data) =
+    W8V.concat
+      [ be32 (Word32.fromInt (W8V.length data)), Byte.stringToBytes typ, data
+      , be32 (Crc32.crc (typ ^ Byte.bytesToString data)) ]
+  fun png chunks =
+    W8V.concat
+      (W8V.fromList [0wx89, 0wx50, 0wx4E, 0wx47, 0wx0D, 0wx0A, 0wx1A, 0wx0A]
+       :: List.map chunk chunks)
+  fun ihdrRgb (w, h) =
+    ("IHDR", W8V.concat [be32 w, be32 h, W8V.fromList [0w8, 0w2, 0w0, 0w0, 0w0]])
+  fun zlib bytes =
+    Byte.stringToBytes
+      (Zlib.deflateZlib {level = 9} (String.implode (List.map Char.chr bytes)))
+
   fun runAll () =
     let
       (* ---------------------------------------------------------------
@@ -170,6 +189,59 @@ struct
                  (Png.decode
                     (W8V.tabulate (33, fn i => W8V.sub (goodRedPng, i))) = NONE)
 
+      (* --------------------- chunk structure ---------------------
+         All of these carry valid CRCs and the 1x1 red pixel. *)
+      val () = section "decode: chunk structure"
+      val none = W8V.fromList []
+      val ihdr = ihdrRgb (0w1, 0w1)
+      val iend = ("IEND", none)
+      val redZ = zlib [0, 255, 0, 0]
+      val idat = ("IDAT", redZ)
+      val idatA = ("IDAT", W8V.tabulate (4, fn i => W8V.sub (redZ, i)))
+      val idatB = ("IDAT", W8V.tabulate (W8V.length redZ - 4,
+                                         fn i => W8V.sub (redZ, i + 4)))
+      fun isRed chunks =
+        case Png.decode (png chunks) of
+          SOME { width = 1, height = 1, hasAlpha = false, pixels } =>
+            pixels = W8V.fromList [0wxFF, 0w0, 0w0]
+        | _ => false
+      fun rejected chunks = Png.decode (png chunks) = NONE
+      val () = check "single IDAT accepted" (isRed [ihdr, idat, iend])
+      val () = check "consecutive IDAT chunks are joined"
+                 (isRed [ihdr, idatA, ("IDAT", none), idatB, iend])
+      val () = check "PLTE and ancillary chunks skipped"
+                 (isRed [ihdr, ("gAMA", be32 0w45455),
+                         ("PLTE", W8V.fromList [0w1, 0w2, 0w3]), idat,
+                         ("tEXt", Byte.stringToBytes "k\000v"), iend])
+      val () = check "bytes after IEND ignored"
+                 (case Png.decode (W8V.concat [png [ihdr, idat, iend],
+                                               W8V.fromList [0w1, 0w2]]) of
+                    SOME _ => true | NONE => false)
+      val () = check "unknown critical chunk rejected"
+                 (rejected [ihdr, ("ABCD", none), idat, iend])
+      val () = check "IDAT chunks split by another chunk rejected"
+                 (rejected [ihdr, idatA, ("tEXt", none), idatB, iend])
+      val () = check "second IHDR rejected" (rejected [ihdr, ihdr, idat, iend])
+      val () = check "IHDR not first rejected"
+                 (rejected [("tEXt", none), ihdr, idat, iend])
+      val () = check "14-byte IHDR rejected"
+                 (rejected [("IHDR", W8V.concat [#2 ihdr, W8V.fromList [0w0]]), idat, iend])
+      val () = check "IEND with data rejected"
+                 (rejected [ihdr, idat, ("IEND", W8V.fromList [0w0])])
+      val () = check "chunk type with a non-letter rejected"
+                 (rejected [ihdr, ("a1cd", none), idat, iend])
+
+      val () = section "decode: image data size"
+      val () = check "surplus image data rejected"
+                 (rejected [ihdr, ("IDAT", zlib [0, 255, 0, 0, 9, 9, 9]), iend]
+                  andalso rejected [ihdr, ("IDAT", zlib [0, 255, 0, 0, 0]), iend])
+      val () = check "short image data rejected"
+                 (rejected [ihdr, ("IDAT", zlib [0, 255, 0]), iend])
+      val () = check "dimensions over the size limit rejected"
+                 (List.all (fn d => rejected [ihdrRgb d, idat, iend])
+                    [(0wx7FFFFFFF, 0wx7FFFFFFF), (0wx7FFFFFFF, 0w1),
+                     (0wx80000000, 0w1), (0wxFFFFFFFF, 0wxFFFFFFFF), (0w0, 0w1)])
+
       (* --------------------- round trip: RGB --------------------- *)
       val () = section "round trip: RGB (color type 2)"
       val () = roundTrip "1x1 RGB"   (rgbImage (1, 1))
@@ -203,6 +275,19 @@ struct
 
       (* --------------------- encode: structural sanity --------------- *)
       val () = section "encode: structural sanity"
+      fun invalid (w, h, len) =
+        (Png.encode { width = w, height = h, hasAlpha = false
+                    , pixels = W8V.tabulate (len, fn _ => 0w0) }; false)
+        handle Png.Invalid _ => true
+      val () = check "zero dimensions raise Invalid"
+                 (List.all invalid [(0, 0, 0), (0, 5, 0), (5, 0, 0)])
+      val () = check "negative dimensions raise Invalid"
+                 (List.all invalid [(~1, 1, 0), (1, ~1, 0), (~1, ~1, 3)])
+      val () = check "pixel length mismatch raises Invalid"
+                 (List.all invalid [(1, 1, 2), (1, 1, 4), (2, 1, 3)])
+      val () = check "oversized dimensions raise Invalid"
+                 (List.all invalid [(1073741824, 1, 0), (1, 1073741824, 0),
+                                    (715827882, 1, 0), (65536, 65536, 0)])
       val enc = Png.encode (rgbImage (4, 4))
       val () = checkPixels "PNG signature"
                  (W8V.fromList [0wx89,0wx50,0wx4E,0wx47,0wx0D,0wx0A,0wx1A,0wx0A],

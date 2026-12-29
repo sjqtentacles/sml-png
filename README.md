@@ -31,8 +31,12 @@ truncated, or unsupported input returns `NONE` rather than raising.
 - **Filtering**: decode implements and un-applies all five PNG filter types
   (None/Sub/Up/Average/Paeth); encode always emits filter type 0 (None) for
   every scanline — simple and correct, if not optimal for compression ratio.
-- Ancillary chunks (`gAMA`, `tEXt`, `PLTE` for unsupported color types, …)
-  are skipped on decode rather than interpreted.
+- Ancillary chunks (`gAMA`, `tEXt`, …) and `PLTE` are skipped on decode
+  rather than interpreted. Unknown critical chunks, non-consecutive `IDAT`
+  chunks and misplaced or malformed `IHDR`/`IEND` chunks yield `NONE`.
+- **Size**: the inflated image data must be exactly as long as the dimensions
+  call for, and at most 2^31 - 1 bytes. The length is checked after inflating,
+  so memory use on hostile input is not bounded by the image dimensions.
 
 This covers the two most common real-world PNG shapes (opaque and
 alpha-blended truecolor). Broader coverage (16-bit depth, grayscale,
@@ -52,6 +56,7 @@ sig
          else 4 bytes/pixel (RGBA) *)
     }
 
+  exception Invalid of string                      (* raised by encode *)
   val decode : Word8Vector.vector -> image option  (* NONE on malformed/unsupported input *)
   val encode : image -> Word8Vector.vector
 end
@@ -117,18 +122,19 @@ assets/
   demo.png       committed output of `make example` (byte-identical both compilers)
 test/
   harness.sml    shared assertion harness
-  test.sml       known-good/malformed decode vectors + round-trip suite (71 checks)
+  test.sml       known-good/malformed decode vectors + round-trip suite (89 checks)
   entry.sml / main.sml
 tools/polybuild   Poly/ML build wrapper
 ```
 
 ## Tests
 
-71 deterministic checks: decoding a hand-constructed known-good 1x1 red PNG
+89 deterministic checks: decoding a hand-constructed known-good 1x1 red PNG
 built with CPython's reference `zlib` (independent of this codec's own
 deflate/inflate); rejection of malformed/unsupported input (truncated,
 bad signature, corrupted chunk CRC-32, palette color type, 16-bit depth,
-Adam7 interlacing, missing `IEND`); and encode-then-decode round trips
+Adam7 interlacing, missing `IEND`, bad chunk structure, wrong image data
+length); `Invalid` from `encode` on bad dimensions or pixel counts; and encode-then-decode round trips
 across RGB and RGBA images of varying shapes (square, tall, wide, 1x1,
 solid-color) verifying every pixel matches exactly. `make all-tests` checks
 identical stdout under both compilers.

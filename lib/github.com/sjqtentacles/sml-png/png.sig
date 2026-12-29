@@ -19,7 +19,12 @@
    — the two most common real-world cases. Other bit depths, color types
    (grayscale, palette), and Adam7 interlacing are unsupported and decode to
    `NONE`. `decode` is total: any malformed, truncated, or unsupported input
-   yields `NONE` rather than raising.
+   yields `NONE` rather than raising. Malformed includes an unknown critical
+   chunk, `IDAT` chunks that are not consecutive, and image data that is
+   longer than the dimensions call for. Bytes after `IEND` are ignored.
+
+   Images whose filtered data (height * (1 + bytes per row)) is over 2^31 - 1
+   bytes are unsupported in both directions.
 
    IDAT compression/decompression is delegated to the vendored `sml-deflate`
    (`Zlib.deflateZlib` / `Zlib.inflateZlib`, RFC 1950); chunk CRC-32 uses
@@ -41,10 +46,15 @@ sig
          else 4 bytes/pixel (RGBA) *)
     }
 
+  (* Raised by `encode` on an image it cannot write. *)
+  exception Invalid of string
+
   (* Decode a PNG byte stream. Total: malformed or unsupported input -> NONE. *)
   val decode : Word8Vector.vector -> image option
 
   (* Encode an image to a PNG byte stream (color type 2 or 6, 8-bit depth,
-     non-interlaced, filter type 0, zlib-compressed IDAT). *)
+     non-interlaced, filter type 0, zlib-compressed IDAT). Raises `Invalid`
+     if width or height is below 1, if the image is over the size limit
+     above, or if the length of `pixels` does not match. *)
   val encode : image -> Word8Vector.vector
 end
