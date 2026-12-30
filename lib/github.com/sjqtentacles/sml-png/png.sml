@@ -21,6 +21,8 @@ struct
      exception from an out-of-range access, e.g. `Subscript`) into `NONE`. *)
   exception Malformed
 
+  exception Invalid of string
+
   fun b2i (b : W8.word) = W8.toInt b
   fun i2b (i : int) : W8.word = W8.fromInt i
 
@@ -42,6 +44,21 @@ struct
      i2b (W32.toInt (W32.andb (w, 0wxFF)))]
 
   fun be32i (n : int) : W8.word list = be32w (W32.fromInt n)
+
+  (* Size of the filtered image data, height * (1 + width * bpp), or NONE if
+     it is over 2^31 - 1. Never overflows, so both compilers agree.
+     Requires width, height >= 1. *)
+  val maxRaw = 0x7FFFFFFF
+  fun rawSize (width, height, bpp) =
+    if width > (maxRaw - 1) div bpp then NONE
+    else
+      let val row = width * bpp + 1
+      in if height > maxRaw div row then NONE else SOME (height * row) end
+
+  (* A 4-byte length or dimension; PNG limits these to 2^31 - 1. *)
+  fun u31be (v, i) =
+    let val w = u32be (v, i)
+    in if w > 0wx7FFFFFFF then raise Malformed else W32.toInt w end
 
   (* ---------------- Paeth predictor (PNG spec 9.4) ---------------- *)
   fun paeth (a, b, c) =
@@ -72,13 +89,12 @@ struct
         if pos + 12 > n then raise Malformed (* need len+type+crc at least *)
         else
           let
-            val len = W32.toInt (u32be (v, pos))
-            val () = if len < 0 then raise Malformed else ()
+            val len = u31be (v, pos)
+            val () = if len > n - pos - 12 then raise Malformed else ()
             val typeStart = pos + 4
             val dataStart = pos + 8
             val dataEnd = dataStart + len
             val crcPos = dataEnd
-            val () = if crcPos + 4 > n then raise Malformed else ()
             val typ =
               Byte.bytesToString (W8V.tabulate (4, fn i => u8 (v, typeStart + i)))
             val data = W8V.tabulate (len, fn i => u8 (v, dataStart + i))
@@ -91,6 +107,33 @@ struct
             else loop (crcPos + 4, acc')
           end
     in loop (8, []) end
+
+  (* Structure of the chunk list (PNG 5.3-5.6): IHDR first and only there,
+     types made of ASCII letters, no critical chunk (uppercase first letter)
+     that is not known. Returns the IHDR data and the data of the first run
+     of consecutive IDAT chunks. As in libpng, IDAT chunks after that run and
+     data in IEND are ignored: image data split by another chunk is then
+     incomplete and fails to inflate. `readChunks` stops at IEND. *)
+  fun splitChunks (("IHDR", ihdr) :: rest) =
+        let
+          fun isLetter c = Char.isAscii c andalso Char.isAlpha c
+          fun check (typ, _) =
+            if not (List.all isLetter (String.explode typ)) then raise Malformed
+            else if Char.isUpper (String.sub (typ, 0))
+                    andalso typ <> "PLTE" andalso typ <> "IDAT"
+                    andalso typ <> "IEND" then raise Malformed
+            else ()
+          fun isIdat (typ, _) = typ = "IDAT"
+          fun skip [] = []
+            | skip (c :: cs) = if isIdat c then c :: cs else skip cs
+          fun take (acc, []) = List.rev acc
+            | take (acc, c :: cs) =
+                if isIdat c then take (#2 c :: acc, cs) else List.rev acc
+          val () = List.app check rest
+        in
+          (ihdr, take ([], skip rest))
+        end
+    | splitChunks _ = raise Malformed
 
   fun makeChunk (typ : string, payload : W8V.vector) : W8V.vector =
     let
@@ -107,9 +150,9 @@ struct
 
   fun parseIhdr (data : W8V.vector) : ihdr =
     let
-      val () = if W8V.length data < 13 then raise Malformed else ()
-      val width = W32.toInt (u32be (data, 0))
-      val height = W32.toInt (u32be (data, 4))
+      val () = if W8V.length data <> 13 then raise Malformed else ()
+      val width = u31be (data, 0)
+      val height = u31be (data, 4)
       val bitDepth = b2i (u8 (data, 8))
       val colorType = b2i (u8 (data, 9))
       val compression = b2i (u8 (data, 10))
@@ -129,14 +172,12 @@ struct
 
   (* ---------------- scanline un-filtering (decode) ---------------- *)
 
-  (* `raw` is the inflated IDAT stream: height * (1 + stride) bytes, each
-     scanline prefixed with its filter-type byte. Returns the reconstructed
+  (* `raw` is the inflated IDAT stream: at least height * (1 + stride) bytes,
+     each scanline prefixed with its filter-type byte. Returns the reconstructed
      pixel bytes, height * stride, filters undone in place per PNG 9. *)
   fun unfilter (raw : W8V.vector, width, height, bpp) =
     let
       val stride = width * bpp
-      val expected = height * (stride + 1)
-      val () = if W8V.length raw < expected then raise Malformed else ()
       val out = W8A.array (height * stride, 0w0 : W8.word)
       fun outAt (row, i) = b2i (W8A.sub (out, row * stride + i))
       fun loopRow y =
@@ -173,22 +214,24 @@ struct
 
   fun decode' (v : W8V.vector) : image =
     let
-      val chunks = readChunks v
-      val ihdrData =
-        case chunks of
-          (("IHDR", data) :: _) => data
-        | _ => raise Malformed
+      val (ihdrData, idats) = splitChunks (readChunks v)
       val { width, height, bitDepth, colorType, interlace } = parseIhdr ihdrData
       val () = if bitDepth <> 8 then raise Malformed else ()
       val () = if interlace <> 0 then raise Malformed else ()
       val channels = channelsOf colorType   (* raises Malformed for unsupported types *)
-      val idatBytes =
-        W8V.concat (List.map #2 (List.filter (fn (t, _) => t = "IDAT") chunks))
-      val () = if W8V.length idatBytes = 0 then raise Malformed else ()
-      val rawStr =
-        case Zlib.inflateZlib (Byte.bytesToString idatBytes) of
-          SOME s => s
+      val expected =
+        case rawSize (width, height, channels) of
+          SOME n => n
         | NONE => raise Malformed
+      val idatBytes = W8V.concat idats
+      val () = if W8V.length idatBytes = 0 then raise Malformed else ()
+      (* bytes past the last scanline are ignored, as libpng does; stopping
+         there also keeps a small hostile stream from filling memory *)
+      val rawStr =
+        case Zlib.inflateZlibMax {max = expected} (Byte.bytesToString idatBytes) of
+          SOME {output, ...} => output
+        | NONE => raise Malformed
+      val () = if String.size rawStr < expected then raise Malformed else ()
       val raw = Byte.stringToBytes rawStr
       val pixels = unfilter (raw, width, height, channels)
     in
@@ -204,13 +247,19 @@ struct
     let
       val bpp = if hasAlpha then 4 else 3
       val colorType = if hasAlpha then 6 else 2
+      val () =
+        if width < 1 orelse height < 1
+        then raise Invalid "width and height must be at least 1" else ()
+      val rawLen =
+        case rawSize (width, height, bpp) of
+          SOME n => n
+        | NONE => raise Invalid "image too large"
       val stride = width * bpp
       val () =
-        if width < 0 orelse height < 0 orelse W8V.length pixels <> stride * height
-        then raise Malformed
+        if W8V.length pixels <> stride * height
+        then raise Invalid "length of pixels does not match the dimensions"
         else ()
       (* filter type 0 (None) for every scanline: prepend a 0 byte per row *)
-      val rawLen = height * (stride + 1)
       val raw =
         W8V.tabulate (rawLen,
           fn k =>
